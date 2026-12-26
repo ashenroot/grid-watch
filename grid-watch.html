@@ -3560,7 +3560,23 @@ function parseErt(v){
         return isFinite(ms) ? ms : null; } catch(e){ return null; }
 }
 
+/* The portal keeps answering after its copy stops updating, so age is checked
+   before any count is shown. A live national feed gains new records many times a day. */
+const ODIN_MAX_AGE = 24 * 3600 * 1000;
+async function odinFreshness(){
+  const r = await odinQuery([["select","max(reportedstarttime) as newest"],
+                             ["where","reportedstarttime<=now()"], ["limit","1"]]);
+  const t = r[0] && r[0].newest ? Date.parse(r[0].newest) : NaN;
+  if (isFinite(t) && Date.now() - t <= ODIN_MAX_AGE) return;
+  ODATA.odin = {}; ODATA.odinAt = 0;
+  throw new Error(isFinite(t)
+    ? "feed frozen, newest record " + new Date(t).toLocaleDateString("en-US",
+        { day:"numeric", month:"short", year:"numeric", timeZone:"UTC" })
+    : "feed has no datable records");
+}
+
 async function loadOdin(progress){
+  await odinFreshness();
   const byState = await odinQuery([
     ["select","state,sum(metersaffected) as out,count(*) as n,sum(customersrestored) as restored"],
     ["group_by","state"], ["order_by","out desc"], ["limit","60"]]);
@@ -3585,6 +3601,7 @@ async function loadOdin(progress){
 
   ODATA.odin = { byState, byCounty, byCause, byStatus, ga };
   ODATA.odinAt = Date.now();
+  ODATA.odinError = null;
   progress(1);
 }
 
@@ -3791,7 +3808,7 @@ function renderOutTiles(){
     { lbl:"Customers out", val: haveCustomerFeed() ? fmtInt(odinTotal()) : "—", unit:"",
       sub: haveCustomerFeed()
              ? odinStates().length + " reporting states · ODIN, voluntary coverage"
-             : "ODIN unreachable",
+             : "no current ODIN data",
       cls: haveCustomerFeed() && odinTotal() > 0 ? "neg" : "" },
     { lbl:"Alert feed checked", val: String(Math.max(0, Math.round((Date.now()-ODATA.alertsAt)/60000))),
       unit:"min ago",
@@ -3820,7 +3837,7 @@ function barList(el2, rows, opts){
 function renderOdin(){
   const O = ODATA.odin || {};
   if (!ODATA.odinAt){
-    $("#odin-note").textContent = "ODIN could not be reached" +
+    $("#odin-note").textContent = "No current ODIN data" +
       (ODATA.odinError ? " — " + ODATA.odinError : "") + ".";
     for (const id of ["#odin-states","#odin-counties","#odin-cause","#odin-status"])
       $(id).innerHTML = '<div class="skel">No data</div>';
@@ -3903,6 +3920,13 @@ function renderGaOdin(){
   const stName = STATE.name || STATE.abbr || "This state";
   const rows = (ODATA.odin && ODATA.odin.ga) || [];
   const states = odinStates();
+  if (!ODATA.odinAt){
+    box.innerHTML = '<div class="wx idle"><div class="ev"><span>No current outage data</span>' +
+      '<span class="bd idle">unavailable</span></div><div class="ar">ODIN' +
+      esc(ODATA.odinError ? ": " + ODATA.odinError : " has not loaded") +
+      '. This says nothing about outages in ' + esc(stName) + '; check your utility\u2019s outage map.</div></div>';
+    return;
+  }
   if (!rows.length){
     box.innerHTML = '<div class="wx idle"><div class="ev">' +
       '<span>No ' + esc(stName) + ' utility is reporting into ODIN right now</span>' +
@@ -4045,7 +4069,7 @@ function renderOutLoss(){
 function renderAdapters(){
   const states = odinStates();
   const q = ODATA.odinQuota;
-  const html = '<b>Customer outages — ODIN, connected</b>' +
+  const html = '<b>Customer outages — ODIN' + (ODATA.odinAt ? ", connected" : ", no current data") + '</b>' +
     'Counts come from the <strong>Outage Data Initiative Nationwide</strong>, run by Oak Ridge ' +
     'National Laboratory with DOE’s Office of Electricity and served from ORNL’s open data ' +
     'portal (<code>ornl.opendatasoft.com</code>) with no key. ' +
@@ -4054,7 +4078,7 @@ function renderAdapters(){
         states.length + ' states, last checked ' + esc(fmtStamp(ODATA.odinAt)) +
         (q ? ', ' + q.remaining + ' portal calls left today' : '') + '. ' +
         'States present: ' + esc(states.map(r => (STATE_ABBR[r.state] || r.state)).join(", ")) + '.'
-      : 'The portal could not be reached on the last attempt' +
+      : 'No current data on the last attempt' +
         (ODATA.odinError ? ' (' + esc(ODATA.odinError) + ')' : '') + '.') +
     '<br><br>' +
     '<b>The limit that matters</b>' +
@@ -4120,7 +4144,7 @@ function renderGaOutTiles(){
       unit:"",
       sub: (ODATA.odin && ODATA.odin.ga && ODATA.odin.ga.length)
              ? ODATA.odin.ga.length + " county-utility records"
-             : "no " + stName + " utility reporting into ODIN" }
+             : (ODATA.odinAt ? "no " + stName + " utility reporting into ODIN" : "no current ODIN data") }
   ];
   $("#gout-tiles").innerHTML = tiles.map(x =>
     '<div class="tile"><div class="lbl">' + esc(x.lbl) + '</div><div class="val">' + esc(x.val) +
