@@ -943,6 +943,20 @@ footer code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11
 </section>
 
 <section>
+  <h2 class="sec">MISO reserve margin and generation outages
+    <span class="lag" id="dv-misolag">MISO public API &middot; via relay</span></h2>
+  <p class="note">Readings, <b>not declarations</b>. They do not show Conservative Operations,
+    weather alerts or any Max Gen notice, so a comfortable margin is not an all-clear.
+    Times are MISO market time (EST).</p>
+  <div class="tiles" id="dv-misotiles"><span class="skel">Waiting for the relay&hellip;</span></div>
+  <div class="tablewrap" style="margin-top:12px"><table>
+    <thead><tr><th class="l">Day</th><th class="mono">Planned MW</th><th class="mono">Unplanned MW</th>
+      <th class="mono">Forced MW</th><th class="mono">Derated MW</th></tr></thead>
+    <tbody id="dv-misobody"><tr><td colspan="5" class="l skel">Waiting for the relay&hellip;</td></tr></tbody>
+  </table></div>
+</section>
+
+<section>
   <h2 class="sec">Federal Power Act 202(c) emergency orders
     <span class="lag" id="dv-doelag">energy.gov register &middot; via relay</span></h2>
   <p class="note">The register holds every order issued this year. Structured, the pattern behind them
@@ -4962,7 +4976,7 @@ const haveRelay = () => !!RELAY.base;
 const BDATA = {
   kev: null, doe: null, nerc: null, digests: null, iso: null,
   ver: null, at: null,
-  err: { kev: null, doe: null, nerc: null, digests: null, iso: null, ver: null },
+  err: { kev: null, doe: null, nerc: null, digests: null, iso: null, miso: null, ver: null },
   loaded: false, loading: false
 };
 
@@ -5168,9 +5182,10 @@ async function loadBriefing(force){
       relayGet("/doe202c.json", "doe"),
       relayGet("/nerc.json", "nerc"),
       relayGet("/digest.json?limit=60", "digests"),
-      relayGet("/isoalerts.json", "iso")
-    ]).then(([kev, doe, nerc, dig, iso]) => {
-      BDATA.kev = kev; BDATA.doe = doe; BDATA.nerc = nerc; BDATA.iso = iso;
+      relayGet("/isoalerts.json", "iso"),
+      relayGet("/miso.json", "miso")
+    ]).then(([kev, doe, nerc, dig, iso, miso]) => {
+      BDATA.kev = kev; BDATA.doe = doe; BDATA.nerc = nerc; BDATA.iso = iso; BDATA.miso = miso;
       BDATA.digests = dig && Array.isArray(dig.digests) ? dig.digests : null;
       BDATA.loaded = true;
       renderBriefing(); renderDirectives();
@@ -5582,8 +5597,46 @@ function renderIsoAlerts(){
     "here means the readable operators are quiet, not that the country is." + "</div>";
 }
 
+/* MISO readings. A negative margin is the one threshold applied to every
+   region; South under 500 MW is the other line in MISO's capacity emergency
+   procedure. Neither is a declaration, so the tiles never say one was made. */
+function renderMiso(){
+  const box = $("#dv-misotiles"), body = $("#dv-misobody"), lag = $("#dv-misolag");
+  const d = BDATA.miso;
+  const none = (msg) => '<tr><td colspan="5" class="l" style="color:var(--muted)">' + msg + "</td></tr>";
+  if (!haveRelay()){
+    box.innerHTML = noRelayNote("MISO readings"); body.innerHTML = none("No relay configured."); return;
+  }
+  if (!d || !d.margin || !d.outages){
+    box.innerHTML = relayErrNote("MISO readings", BDATA.err.miso || "no data yet");
+    body.innerHTML = none("Nothing to show."); return;
+  }
+  const hhmm = (s) => esc(String(s || "").slice(11, 16));
+  const regions = d.margin.regions || [];
+  box.innerHTML = regions.length ? regions.map(r => {
+    const short = r.min_mw < 0, thin = r.region === "South" && r.min_mw < 500;
+    return bfTile(r.region + " lowest margin", fmtInt(r.min_mw),
+      "at " + hhmm(r.min_at) + " &middot; next " + fmtInt(r.next_mw) + " MW" +
+      (short ? " &middot; below zero" : thin ? " &middot; under 500 MW" : ""),
+      short || thin ? "neg" : "", " MW");
+  }).join("") : '<span style="color:var(--muted)">No reserve margin reading: ' +
+    esc(d.margin.last_error || "none yet") + "</span>";
+
+  const days = d.outages.days || [];
+  body.innerHTML = days.length ? days.map(x =>
+    '<tr><td class="l mono">' + esc(x.date) + '</td><td class="mono">' + fmtInt(x.planned_mw) +
+    '</td><td class="mono">' + fmtInt(x.unplanned_mw) + '</td><td class="mono">' + fmtInt(x.forced_mw) +
+    '</td><td class="mono">' + fmtInt(x.derated_mw) + "</td></tr>").join("")
+    : none("No outage reading: " + esc(d.outages.last_error || "none yet"));
+
+  const age = (f) => f.age_s == null ? "never" : Math.round(f.age_s / 60) + " min ago";
+  lag.textContent = "margin " + age(d.margin) + (d.margin.ok === false ? " (last poll failed)" : "") +
+    " · outages " + age(d.outages) + (d.outages.ok === false ? " (last poll failed)" : "");
+}
+
 function renderDirectives(){
   renderIsoAlerts();
+  renderMiso();
   const kev = BDATA.kev, doe = BDATA.doe, nerc = BDATA.nerc;
   const inForce = doe && doe.orders ? doe.orders.filter(o => isInForce(o)) : null;
   const defer = doe && doe.orders ? doe.orders.filter(o => o.character === "retirement deferral") : null;
